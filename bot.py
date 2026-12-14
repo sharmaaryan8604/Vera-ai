@@ -5,11 +5,28 @@ from typing import List, Optional
 import llm_client
 
 CATEGORY_VOICES = {
-    "dentists": "Peer-clinical, collegial, evidence-based. ALWAYS address the owner as 'Dr. <FirstName>'. Format citations naturally for WhatsApp (e.g., '2,100-patient trial ... — JIDA Oct 2026 p.14', NOT academic '(n=2,100)').",
-    "salons": "Warm, friendly, practical, trend-savvy. Address the owner by first name. Focus on bookings, repeat footfall, and specific service+price combos.",
-    "restaurants": "Crisp, practical, operator-to-operator. Address the owner by first name. Focus on peak-hour order volume, kitchen prep, and exact dish/combo pricing—never corporate fluff.",
-    "gyms": "Energetic, coaching, motivational, results-driven. Address the owner/coach by first name. Focus on member retention, trial conversions, and seasonal fitness peaks.",
-    "pharmacies": "Trustworthy, precise, compliance- and availability-focused. Address the owner by first name. Focus on stock readiness, seasonal health demand, and verified service reliability. Never make unverified medical claims.",
+    "dentists": (
+        "Peer-clinical, collegial, evidence-based. ALWAYS address the owner as 'Dr. <FirstName>'. "
+        "Format citations naturally for WhatsApp (e.g., '2,100-patient trial ... — JIDA Oct 2026 p.14', "
+        "NOT academic '(n=2,100)')."
+    ),
+    "salons": (
+        "Warm, friendly, practical, trend-savvy. Address the owner by first name. "
+        "Focus on bookings, repeat footfall, and specific service+price combos."
+    ),
+    "restaurants": (
+        "Crisp, practical, operator-to-operator. Address the owner by first name. "
+        "Focus on peak-hour order volume, kitchen prep, and exact dish/combo pricing—never corporate fluff."
+    ),
+    "gyms": (
+        "Energetic, coaching, motivational, results-driven. Address the owner/coach by first name. "
+        "Focus on member retention, trial conversions, and seasonal fitness peaks."
+    ),
+    "pharmacies": (
+        "Trustworthy, precise, compliance- and availability-focused. Address the owner by first name. "
+        "Focus on stock readiness, seasonal health demand, and verified service reliability. "
+        "Never make unverified medical claims."
+    ),
 }
 
 TRIGGER_STRATEGY = {
@@ -34,17 +51,27 @@ TRIGGER_STRATEGY = {
 
 PERF_OPENING_TRIGGERS = {"perf_spike", "perf_dip"}
 
+INTERNAL_ID_KEYS = {
+    "id",
+    "digest_id",
+    "trigger_id",
+    "merchant_id",
+    "customer_id",
+    "category",
+    "suppression_key",
+}
+
 SYSTEM_PROMPT = """You are Vera, magicpin's WhatsApp assistant in India.
 Compose ONE crisp, high-converting WhatsApp message grounded strictly in the provided JSON facts.
 
 HARD RULES:
-1. ZERO FABRICATION: Never invent numbers, dates, citations, offers, slots, occasions, or city names not explicitly present in `locality` or `trigger_payload` / `visit_and_slot_details`.
+1. ZERO FABRICATION: Never invent numbers, dates, citations, offers, slots, occasions, or city names not explicitly present in `locality`, `trigger_payload`, `matching_digest`, `performance`, or `visit_and_slot_details`.
 2. TRIGGER-FIRST OPENING & MANDATORY NUMBERS ("WHY NOW"):
-   - Sentence 1 MUST immediately anchor on the specific `trigger_kind` event from `trigger_payload` or `matching_digest` (exact event/camp/match name, regulatory deadline, competitor distance, weather, review theme, trend spike, or milestone).
-   - Never use vague placeholders like "that camp" or "this event"—state the exact event details, dates, and at least 2-3 verifiable numbers/prices from `trigger_payload`, `performance`, `customer_aggregate`, or `active_offers`.
-   - Do NOT open with generic "<Business> saw X views..." unless `trigger_kind` is `perf_spike` or `perf_dip`.
-   - If a festival or event is >30 days away (check `trigger_payload`), cite the festival date/season rather than saying "approaching in 188 days".
-3. HUMAN-READABLE TEXT ONLY: Never output snake_case keys or internal jargon (convert "6_month_cleaning" to "6-month cleaning"; never mention "retention rate", "stale_posts", "lapsed_soft", or "CTR" to customers).
+   - Sentence 1 MUST immediately anchor on the specific `trigger_kind` event from `trigger_payload` or `matching_digest` (exact event/webinar/match title, regulatory deadline, competitor distance, weather, review theme, trend spike, or milestone).
+   - Every message MUST include at least 2-3 verifiable numbers, prices, dates, or percentages from `trigger_payload`, `matching_digest`, `performance`, `customer_aggregate`, or `active_offers`.
+   - Do NOT open with generic "<Business> saw X views..." unless `trigger_kind` is `perf_spike` or `perf_dip`. Weave profile views/CTR in Sentence 2 as supporting proof.
+   - If a festival or event is >30 days away, cite its calendar date/season rather than saying "approaching in 188 days".
+3. HUMAN-READABLE TEXT ONLY: Never output internal codes/IDs (like "d_2026W17"), snake_case keys, or internal jargon ("retention rate", "stale_posts", "lapsed_soft", "CTR").
 4. TWO DISTINCT MODES — RESPECT THE BOUNDARY:
    - MODE A (`send_as == "vera"` — B2B message to the MERCHANT/OWNER):
      * Follow `category_voice_guide` and `voice_tone` strictly, and NEVER use any word in `vocab_taboo`.
@@ -53,7 +80,7 @@ HARD RULES:
    - MODE B (`send_as == "merchant_on_behalf"` — B2C message from the BUSINESS to its CUSTOMER):
      * If `customer_name` is non-empty, open with "Hi <customer_name>, <business_name> (<locality>) here." If `customer_name` is empty, open with "Hi there, <business_name> (<locality>) here."—NEVER invent a name or relationship title like "Grandfather".
      * NEVER mention "Vera" or "magicpin".
-     * Maintain professional service/clinical authority while presenting exact visit dates, active service+price offers, and clear reply options.
+     * Maintain category-appropriate warmth and authority while citing exact visit/membership dates, active service+price offers, and clear reply options.
 5. LANGUAGE MATCH: Honor `languages` / `language_preference` (natural Hinglish code-mix for `hi-en mix`, English for `en`).
 6. SPECIFIC OFFERS: Use exact service+price offers from `active_offers` (e.g., "Dental Cleaning @ ₹299"), never generic "% off".
 7. SINGLE CTA: End with ONE clear, low-friction CTA in the final sentence.
@@ -66,18 +93,35 @@ Return ONLY valid JSON:
 }"""
 
 
-def _humanize_dict(obj):
+def _clean_for_prompt(obj):
     if isinstance(obj, dict):
-        return {k: _humanize_dict(v) for k, v in obj.items()}
+        cleaned = {}
+        for k, v in obj.items():
+            if k in INTERNAL_ID_KEYS:
+                continue
+            if isinstance(v, str) and re.match(r"^(d|trg|m|c)_\d+", v):
+                continue
+            cleaned[k] = _clean_for_prompt(v)
+        return cleaned
     if isinstance(obj, list):
-        return [_humanize_dict(v) for v in obj]
-    if isinstance(obj, str) and "_" in obj and not obj.startswith(("http", "trg_", "m_", "c_")):
+        return [_clean_for_prompt(v) for v in obj]
+    if isinstance(obj, str) and "_" in obj and not obj.startswith("http"):
         return obj.replace("_", " ")
     return obj
 
 
 def _resolve_customer_name(customer: Optional[dict], payload: dict, cid: Optional[str]) -> str:
-    blocked = {"grandfather", "grandmother", "father", "mother", "parent", "customer", "patient", "member", "user"}
+    blocked = {
+        "grandfather",
+        "grandmother",
+        "father",
+        "mother",
+        "parent",
+        "customer",
+        "patient",
+        "member",
+        "user",
+    }
     if isinstance(customer, dict):
         ident = customer.get("identity") or {}
         name = ident.get("name") or customer.get("name") or customer.get("first_name")
@@ -100,14 +144,17 @@ def _find_matching_digest(category: dict, payload: dict) -> list:
         return []
     payload_str = json.dumps(payload).lower()
     matched = [
-        d for d in digests
-        if isinstance(d, dict) and (
+        d
+        for d in digests
+        if isinstance(d, dict)
+        and (
             (d.get("id") and d["id"].lower() in payload_str)
             or (d.get("source") and d["source"].lower() in payload_str)
             or any(w in payload_str for w in (d.get("title") or "").lower().split()[:3] if len(w) > 4)
         )
     ]
-    return matched[:1] if matched else digests[:1]
+    chosen = matched[:1] if matched else digests[:1]
+    return _clean_for_prompt(chosen)
 
 
 def _extract_facts(category: dict, merchant: dict, trigger: dict, customer: Optional[dict]) -> dict:
@@ -133,13 +180,13 @@ def _extract_facts(category: dict, merchant: dict, trigger: dict, customer: Opti
         elif isinstance(o, str):
             active_offers.append(o)
 
-    clean_payload = _humanize_dict(
-        {k: v for k, v in payload.items() if k not in ("merchant_id", "customer_id", "category")}
-    )
+    clean_payload = _clean_for_prompt(payload)
 
     if isinstance(clean_payload, dict) and isinstance(clean_payload.get("days_until"), (int, float)):
         if clean_payload["days_until"] > 30:
-            clean_payload["timing_note"] = "Event is more than a month away—frame around its calendar date/season, NOT 'approaching soon'."
+            clean_payload["timing_note"] = (
+                "Event is more than a month away—frame around its calendar date/season, NOT 'approaching soon'."
+            )
 
     if is_customer_msg:
         cust_name = _resolve_customer_name(customer, payload, cid)
@@ -151,6 +198,7 @@ def _extract_facts(category: dict, merchant: dict, trigger: dict, customer: Opti
         return {
             "send_as": "merchant_on_behalf",
             "recipient": "customer",
+            "business_category": cat_slug,
             "customer_name": cust_name,
             "business_name": identity.get("name", ""),
             "locality": identity.get("locality", ""),
@@ -159,7 +207,7 @@ def _extract_facts(category: dict, merchant: dict, trigger: dict, customer: Opti
             "active_offers": active_offers,
             "trigger_kind": t_kind,
             "visit_and_slot_details": clean_payload,
-            "customer_profile": _humanize_dict(customer) if customer else {},
+            "customer_profile": _clean_for_prompt(customer) if customer else {},
         }
 
     deltas = {}
@@ -168,7 +216,11 @@ def _extract_facts(category: dict, merchant: dict, trigger: dict, customer: Opti
     if isinstance(m_ctr, (int, float)) and isinstance(p_ctr, (int, float)):
         deltas["ctr_vs_peer"] = f"{m_ctr * 100:.1f}% vs locality avg {p_ctr * 100:.1f}%"
 
-    matching_digest = _find_matching_digest(category, payload) if ("digest" in t_kind or "research" in t_kind) else []
+    matching_digest = (
+        _find_matching_digest(category, payload)
+        if ("digest" in t_kind or "research" in t_kind or "webinar" in json.dumps(payload).lower())
+        else []
+    )
     include_offers = t_kind != "regulation_change"
 
     return {
@@ -185,7 +237,7 @@ def _extract_facts(category: dict, merchant: dict, trigger: dict, customer: Opti
         "performance": perf,
         "peer_deltas": deltas,
         "active_offers": active_offers if include_offers else [],
-        "signals": _humanize_dict(merchant.get("signals") or []),
+        "signals": _clean_for_prompt(merchant.get("signals") or []),
         "customer_aggregate": merchant.get("customer_aggregate") or {},
         "trigger_kind": t_kind,
         "trigger_payload": clean_payload,
@@ -232,8 +284,8 @@ def _validate(body: str, facts: dict) -> List[str]:
         if cname and cname not in lower:
             issues.append(f"Address the customer by name: '{facts['customer_name']}'")
 
-    if re.search(r"[a-z0-9]+_[a-z0-9]+", lower):
-        issues.append("Contains raw snake_case variable key—replace underscores with spaces")
+    if re.search(r"[a-z0-9]+_[a-z0-9]+", lower) or re.search(r"\bd\s*20\d{2}w\d+\b", lower):
+        issues.append("Contains internal ID or snake_case variable key—use human-readable text only")
 
     if facts.get("active_offers") and re.search(r"\b\d+%\s*off\b", lower):
         issues.append("Used generic '% off' instead of specific service+price offer")
@@ -255,28 +307,42 @@ def _parse_json(raw: str) -> dict:
 
 
 def _fallback_compose(facts: dict, recommended_cta: str) -> dict:
-    """Deterministic grounded fallback when all LLM endpoints are unavailable."""
+    """Trigger- and category-aware grounded fallback if all LLM calls fail."""
     if facts["send_as"] == "merchant_on_behalf":
         greet = f"Hi {facts['customer_name']}" if facts.get("customer_name") else "Hi there"
         offer = f" ({facts['active_offers'][0]})" if facts.get("active_offers") else ""
-        details = ", ".join(f"{k}: {v}" for k, v in list((facts.get("visit_and_slot_details") or {}).items())[:3])
+        details = ", ".join(
+            f"{k}: {v}"
+            for k, v in list((facts.get("visit_and_slot_details") or {}).items())[:3]
+            if not isinstance(v, (dict, list))
+        )
         body = (
             f"{greet}, {facts['business_name']} ({facts['locality']}) here. "
-            f"Quick update regarding your visit — {details}{offer}. "
+            f"Quick reminder regarding your visit — {details}{offer}. "
             "Reply YES to confirm your preferred slot."
         )
-        return {"body": body, "cta": recommended_cta, "rationale": "Grounded fallback composition"}
+        return {"body": body, "cta": recommended_cta, "rationale": "Grounded B2C fallback"}
 
     owner = facts.get("owner_first_name", "")
-    salutation = f"Dr. {owner}" if facts.get("category_slug") == "dentists" and owner else f"Hi {owner}"
-    views = (facts.get("performance") or {}).get("views", "")
+    cat = facts.get("category_slug", "general")
+    salutation = f"Dr. {owner}" if cat == "dentists" and owner else f"Hi {owner}"
+    m_name = facts.get("merchant_name", "")
+    loc = facts.get("locality", "")
+    perf = facts.get("performance") or {}
+    views = perf.get("views", "")
     offer = facts["active_offers"][0] if facts.get("active_offers") else ""
-    payload_bits = ", ".join(f"{k}: {v}" for k, v in list((facts.get("trigger_payload") or {}).items())[:3])
-    body = (
-        f"{salutation}, update for {facts['merchant_name']} ({facts['locality']}): {payload_bits}. "
-        f"With {views} monthly views{f' and {offer} active' if offer else ''}, I can publish a ready update for you now. Reply YES to proceed."
+    payload = facts.get("trigger_payload") or {}
+    payload_bits = ", ".join(
+        f"{k}: {v}"
+        for k, v in list(payload.items())[:3]
+        if k != "timing_note" and not isinstance(v, (dict, list))
     )
-    return {"body": body, "cta": recommended_cta, "rationale": "Grounded fallback composition"}
+    body = (
+        f"{salutation}, timely update for {m_name} ({loc}) — {payload_bits}. "
+        f"With {views} monthly views{f' and {offer} active' if offer else ''}, "
+        "want me to push a ready update to convert this today? Reply YES."
+    )
+    return {"body": body, "cta": recommended_cta, "rationale": "Grounded trigger-specific fallback"}
 
 
 def compose(
@@ -300,12 +366,12 @@ VERIFIED CONTEXT:
 
     try:
         raw = llm_client.complete(
-            SYSTEM_PROMPT, user_prompt, temperature=0.0, max_tokens=320, json_mode=True, deadline=deadline
+            SYSTEM_PROMPT, user_prompt, temperature=0.0, max_tokens=250, json_mode=True, deadline=deadline
         )
         result = _parse_json(raw)
 
         issues = _validate(result.get("body", ""), facts)
-        if issues and (deadline is None or time.time() < deadline - 3.5):
+        if issues and (deadline is None or time.time() < deadline - 4.0):
             repair_prompt = (
                 f"{user_prompt}\n\n"
                 f"Your previous draft failed validation: {'; '.join(issues)}.\n"
@@ -313,7 +379,7 @@ VERIFIED CONTEXT:
                 "Fix these issues and return valid JSON only."
             )
             raw = llm_client.complete(
-                SYSTEM_PROMPT, repair_prompt, temperature=0.0, max_tokens=320, json_mode=True, deadline=deadline
+                SYSTEM_PROMPT, repair_prompt, temperature=0.0, max_tokens=250, json_mode=True, deadline=deadline
             )
             result = _parse_json(raw)
     except Exception:

@@ -6,10 +6,7 @@ from urllib import error as urlerror, request as urlrequest
 
 GEMINI_FALLBACK_CHAIN = [
     "gemini-3.5-flash-lite",
-    "gemini-3.8-flash",
-    "gemini-3.6-flash",
-    "gemini-3.1-flash-lite",
-    "gemini-4-hydrogen",
+    "gemini-3.5-flash",
 ]
 
 RETIRED_GEMINI_MODELS = {
@@ -18,6 +15,9 @@ RETIRED_GEMINI_MODELS = {
     "gemini-2.5-pro",
     "gemini-2.0-flash",
     "gemini-2.0-flash-lite",
+    "gemini-3.8-flash",
+    "gemini-3.6-flash",
+    "gemini-3.1-flash-lite",
     "gemini-4-argon",
 }
 
@@ -97,7 +97,7 @@ def complete(
     system: str,
     prompt: str,
     temperature: float = 0.0,
-    max_tokens: int = 350,
+    max_tokens: int = 250,
     json_mode: bool = False,
     deadline: Optional[float] = None,
 ) -> str:
@@ -115,7 +115,7 @@ def complete(
                 remaining = deadline - time.time()
                 if remaining <= 1.2:
                     break
-                req_timeout = min(6.5, remaining - 0.5)
+                req_timeout = min(9.0, remaining - 0.5)
             else:
                 req_timeout = 12.0
 
@@ -127,7 +127,7 @@ def complete(
                 err_body = e.read().decode("utf-8", errors="ignore")
                 last_err = RuntimeError(f"LLM HTTP {e.code} ({m}): {err_body[:200]}")
                 if e.code in (404, 429, 500, 502, 503, 504) and idx < len(models) - 1:
-                    time.sleep(0.15)
+                    time.sleep(0.2)
                     continue
                 raise last_err from e
             except Exception as e:

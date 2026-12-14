@@ -94,7 +94,7 @@ def _process_single_trigger(args) -> Optional[Dict[str, Any]]:
 @app.post("/v1/tick")
 def tick(req: TickRequest):
     t0 = time.time()
-    deadline = t0 + 11.5
+    deadline = t0 + 13.5
     tasks = [(tid, deadline) for tid in req.available_triggers]
     with ThreadPoolExecutor(max_workers=5) as pool:
         results = list(pool.map(_process_single_trigger, tasks))
