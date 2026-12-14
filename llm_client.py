@@ -5,20 +5,31 @@ from typing import Optional
 from urllib import error as urlerror, request as urlrequest
 
 GEMINI_FALLBACK_CHAIN = [
+    "gemini-3.5-flash-lite",
+    "gemini-3.8-flash",
+    "gemini-3.6-flash",
+    "gemini-3.1-flash-lite",
+    "gemini-4-hydrogen",
+]
+
+RETIRED_GEMINI_MODELS = {
     "gemini-2.5-flash-lite",
     "gemini-2.5-flash",
-    "gemini-3.5-flash-lite",
+    "gemini-2.5-pro",
     "gemini-2.0-flash",
-]
+    "gemini-2.0-flash-lite",
+    "gemini-4-argon",
+}
 
 
 def _cfg():
-    return (
-        os.getenv("LLM_PROVIDER", "gemini").lower(),
-        os.getenv("LLM_API_KEY", ""),
-        os.getenv("LLM_MODEL", ""),
-        os.getenv("OLLAMA_URL", "http://localhost:11434"),
-    )
+    provider = os.getenv("LLM_PROVIDER", "gemini").strip().lower()
+    api_key = os.getenv("LLM_API_KEY", "").strip()
+    model = os.getenv("LLM_MODEL", "").strip()
+    ollama_url = os.getenv("OLLAMA_URL", "http://localhost:11434").strip()
+    if provider == "gemini" and model in RETIRED_GEMINI_MODELS:
+        model = "gemini-3.5-flash-lite"
+    return provider, api_key, model, ollama_url
 
 
 def get_model_label() -> str:
@@ -43,10 +54,14 @@ def _call_gemini_once(
     json_mode: bool,
     timeout: float,
 ) -> str:
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={api_key}"
+    url = (
+        f"https://generativelanguage.googleapis.com/v1beta/models/"
+        f"{model_name}:generateContent?key={api_key}"
+    )
     gen_cfg = {"temperature": temperature, "maxOutputTokens": max_tokens}
     if json_mode:
         gen_cfg["responseMimeType"] = "application/json"
+
     payload = {
         "system_instruction": {"parts": [{"text": system}]},
         "contents": [{"parts": [{"text": prompt}]}],
@@ -58,6 +73,7 @@ def _call_gemini_once(
             {"category": "HARM_CATEGORY_SEXUALLY_EXPLICIT", "threshold": "BLOCK_NONE"},
         ],
     }
+
     req = urlrequest.Request(
         url,
         data=json.dumps(payload).encode("utf-8"),
@@ -65,12 +81,15 @@ def _call_gemini_once(
     )
     with urlrequest.urlopen(req, timeout=timeout) as resp:
         data = json.loads(resp.read().decode("utf-8"))
+
     candidates = data.get("candidates") or []
     if not candidates:
-        raise RuntimeError(f"Gemini returned no candidates: {data}")
+        raise RuntimeError(f"Gemini ({model_name}) returned no candidates: {data}")
+
     parts = (candidates[0].get("content") or {}).get("parts") or []
     if not parts or "text" not in parts[0]:
-        raise RuntimeError(f"Gemini returned empty parts: {candidates[0]}")
+        raise RuntimeError(f"Gemini ({model_name}) returned empty parts: {candidates[0]}")
+
     return parts[0]["text"]
 
 
@@ -116,6 +135,7 @@ def complete(
                 if idx < len(models) - 1:
                     continue
                 raise
+
         raise last_err or RuntimeError("All Gemini fallback models exhausted")
 
     if provider == "ollama":
@@ -139,6 +159,9 @@ def complete(
         "groq": ("https://api.groq.com/openai/v1/chat/completions", "llama-3.3-70b-versatile"),
         "deepseek": ("https://api.deepseek.com/v1/chat/completions", "deepseek-chat"),
     }
+    if provider not in endpoints:
+        raise ValueError(f"Unsupported LLM_PROVIDER: {provider}")
+
     url, default_model = endpoints[provider]
     payload = {
         "model": model or default_model,
@@ -151,6 +174,7 @@ def complete(
     }
     if json_mode and provider in ("openai", "groq"):
         payload["response_format"] = {"type": "json_object"}
+
     req = urlrequest.Request(
         url,
         data=json.dumps(payload).encode("utf-8"),
